@@ -57,7 +57,7 @@ Unpublished changes stay in the browser's local storage. They leave it only when
 | # | Finding | Severity | Status |
 | --- | --- | --- | --- |
 | 1 | Everything on the board is public, including scores, next actions and notes | Depends on the lab | Maintainer decision |
-| 2 | A personal email address is in the author details of four commits | Medium | Maintainer setting |
+| 2 | A personal email address is in the author details of five commits | Medium | Maintainer setting |
 | 3 | Secret scanning and push protection are off | Medium | Maintainer setting |
 | 4 | `main` can be force-pushed or deleted | Low | Maintainer setting (#17) |
 | 5 | No Content-Security-Policy | Low | Not done; defense in depth only |
@@ -71,7 +71,7 @@ Unpublished changes stay in the browser's local storage. They leave it only when
    - host the board privately. On GitHub's Free and Pro plans, Pages sites are always public.
 
    Text removed later stays in the history unless the history is rewritten.
-2. **Commit email.** The four commits are one web edit and three pull-request merges, all made through the maintainer's GitHub account. In GitHub's email settings, turn on "Keep my email addresses private" and "Block command line pushes that expose my email". Later commits will then use the noreply address. Existing commits keep the address unless the history is rewritten.
+2. **Commit email.** The five commits are one web edit and four pull-request squash merges, all made through the maintainer's GitHub account; the fifth is the merge of #35, which added this report. In GitHub's email settings, turn on "Keep my email addresses private" and "Block command line pushes that expose my email". Later commits will then use the noreply address. Until then, pull requests merged with **Rebase and merge** keep their own author instead of the merger's. Existing commits keep the address unless the history is rewritten.
 3. **Secret scanning.** In the repository's Settings, under Advanced Security (Code security on some accounts), turn on secret scanning (Secret Protection) and push protection. No secrets are in the repository today; this catches a token pasted into `board.json` or an issue later.
 4. **Branch rules.** Under Settings → Rules → Rulesets, add a ruleset for `main` that restricts deletions and blocks force pushes. Requiring pull requests is the separate question in #17.
 5. **CSP.** A `<meta>` Content-Security-Policy would limit scripts to the site and connections to the hosts above, so a future injection bug could neither run nor send data out. It needs the two inline `onerror` handlers in `index.html` moved into `app.js`.
