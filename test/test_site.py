@@ -6,7 +6,8 @@
 
 Serves a temporary copy of the site on localhost, stands in for NASA, Grants.gov (NASA and NSF
 listings) and the GitHub API, and checks view mode, edit mode, publishing, conflicts, NSF calls,
-downloaded copies, a broken board.json and phone width. Pages run on a fixed date (FIXED_NOW)
+downloaded copies, a broken board.json, phone width, hostile content (section 13) and what leaves
+the browser (section 14). Pages run on a fixed date (FIXED_NOW)
 unless a test sets its own, so the board's deadlines don't age the tests. Screenshots go to
 test/output/.
 """
@@ -699,6 +700,114 @@ with sync_playwright() as p:
     msg = pn.inner_text("#lanes .empty")
     check("Couldn't load the board" in msg and "revert" in msg, "broken board: a new visitor is told what to do")
     set_board(SEED_TEXT)
+
+    # 13. Hostile content: markup and script-like text in the board, NASA posts, Grants.gov listings and
+    #     AI replies is shown as text, and links other than http(s) are dropped.
+    PAY = '<img src=x onerror="window.__xss=(window.__xss||0)+1"><script>window.__xss=(window.__xss||0)+1</script>" onmouseover="window.__xss=1'
+    JSURL = "javascript:window.__xss=1"
+    hostile = json.loads(SEED_TEXT)
+    hostile.update({"maintainer": PAY, "checkNote": PAY, "site": JSURL, "repo": "javascript:alert(1)//github.com/x/y"})
+    hostile["nasa"]["blogs"] = [{"id": 442128, "label": PAY}]
+    for o in hostile["opps"].values():
+        for f in ("abbr", "element", "title", "division", "sid", "statusNote", "dueLabel", "bringsText", "gaps", "says", "action", "notes"):
+            o[f] = PAY
+        o["brings"] = [PAY]
+        o["sources"] = [{"label": PAY, "url": JSURL}, {"label": PAY, "url": "data:text/html,<script>window.__xss=1</script>"}]
+    for c in hostile["caps"].values():
+        for f in ("category", "name", "evidence", "maturity", "owner"):
+            c[f] = PAY
+        c["source"] = {"label": PAY, "url": JSURL}
+    hostile["opps"]['x"><img src=x onerror=window.__xss=1>'] = dict(next(iter(hostile["opps"].values())))
+    set_board(json.dumps(hostile, indent=2) + "\n")
+
+    def hostile_nasa(route):
+        q = parse_qs(urlparse(route.request.url).query)
+        if "slug" in q:
+            return json_reply(route, [{"id": 442128, "link": JSURL, "title": {"rendered": PAY}}])
+        json_reply(route, [{"id": 1599999, "parent": 442128, "date": "2026-10-24T10:00:00", "modified": "2026-10-24T10:00:00", "link": JSURL,
+                            "title": {"rendered": "B.9 " + PAY}, "content": {"rendered": "<p>" + PAY + "</p><p>Proposals are due December 15, 2026.</p>"}}])
+
+    def hostile_grants(route):
+        req = route.request
+        if req.method == "OPTIONS":
+            return json_reply(route, {})
+        body = json.loads(req.post_data or "{}")
+        if "fetchOpportunity" in req.url:
+            return json_reply(route, {"errorcode": 0, "data": {"id": 1, "synopsis": {"synopsisDesc": PAY, "applicantEligibilityDesc": PAY, "responseDateDesc": "Proposals accepted anytime",
+                                                                                     "fundingDescLinkUrl": JSURL, "estimatedFunding": PAY}, "cfdas": [{"cfdaNumber": PAY}]}})
+        if body.get("agencies") == "NSF":
+            return json_reply(route, {"errorcode": 0, "data": {"oppHits": [nsf_hit("1", "27-500", "Major Research Instrumentation " + PAY, "11/06/2026", "01/29/2027", [PAY])]}})
+        json_reply(route, {"errorcode": 0, "data": {"oppHits": [{"id": PAY, "number": "NNH26ZDA099C", "title": "ROSES25: " + PAY, "agencyCode": "NASA", "openDate": "10/24/2026", "closeDate": "02/02/2027"}]}})
+
+    hx = new_ctx()
+    hx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE.rstrip("/"))
+    hx.route("https://science.nasa.gov/**", hostile_nasa)
+    hx.route("https://api.grants.gov/**", hostile_grants)
+    dialogs = []
+    px = hx.new_page()
+    px.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    px.on("pageerror", lambda e: errors.append(f"hostile: {e}"))
+    px.goto(BASE + "#call/" + quote('<img src=x onerror=window.__xss=1>'))
+    loaded(px)
+    px.click("#checkNowBtn")
+    px.wait_for_function("document.querySelector('#checkNowBtn').textContent === 'Check for new calls' && document.querySelectorAll('.lane.review .rv').length > 0")
+    px.click("#editBtn")
+    px.evaluate("document.querySelectorAll('#lanes .opp .opp-head').forEach((b) => b.click())")
+    px.evaluate("document.querySelectorAll('details').forEach((d) => { d.open = true; })")
+    px.locator(".lane.review .rv").first.get_by_role("button", name="Add to board").click()
+    px.click("#a-ai")
+    px.fill("#a-reply", json.dumps({"alignment": 3, "readiness": 3, "timing": 2, "brings": [PAY], "bringsText": PAY, "gaps": PAY, "says": PAY, "action": PAY, "notes": PAY}))
+    px.click("#a-read")
+    px.click("#a-save")  # with an AI reply read, the call is added straight away
+    px.wait_for_function("document.querySelector('#toast').textContent.includes('Added')")
+    for tab in ("capabilities", "method", "opportunities"):
+        px.click("#tab-" + tab)
+    with px.expect_download():
+        px.click("#exportIcs")
+    with px.expect_download():
+        px.click("#exportOpps")
+    px.click("#publishBtn")
+    px.wait_for_selector("#publishPanel:not([hidden])")
+    px.wait_for_timeout(300)
+    state = px.evaluate("""() => ({
+        xss: window.__xss || 0,
+        badLinks: [...document.querySelectorAll('a[href]')].map((a) => a.getAttribute('href')).filter((u) => /^\\s*(javascript|data|vbscript):/i.test(u)).length,
+        injected: document.querySelectorAll('img[src="x"], script:not([src]), [onmouseover]').length,
+        editLink: document.querySelector('#editLink').getAttribute('href'),
+    })""")
+    check(state["xss"] == 0 and not dialogs and state["injected"] == 0, f"hostile text in the board, NASA, Grants.gov and AI replies never runs as code ({state})")
+    check(state["badLinks"] == 0 and state["editLink"].startswith("https://github.com/mitchellshen/pspl-proposer/"), "and javascript: or data: links are dropped, so Publish still points at the real repository")
+    hx.close()
+    set_board(SEED_TEXT)
+
+    # 14. Leakage: the page talks only to the site, NASA, Grants.gov, GitHub's API and Google Fonts, and an
+    #     unpublished change never leaves the browser.
+    MARK = "LEAKCHECK-7f3a91"
+    lx = new_ctx()
+    lx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE.rstrip("/"))
+    sent = []
+    lx.on("request", lambda r: sent.append((r.url, r.post_data or "")))
+    pq = open_page(lx, tag="leak")
+    loaded(pq)
+    pq.click("#editBtn")
+    pq.click("#addCallBtn")
+    pq.fill("#a-title", "Private draft " + MARK)
+    pq.fill("#a-text", "Unpublished plan " + MARK)
+    pq.click("#a-ai")
+    pq.click("#a-save")
+    pq.wait_for_selector("form.opp-form")
+    pq.locator("form.opp-form").get_by_role("button", name="Save changes").click()
+    pq.click("#checkNowBtn")
+    pq.wait_for_function("document.querySelector('#checkNowBtn').textContent === 'Check for new calls' && document.querySelectorAll('.lane.review .rv').length > 0")
+    pq.click("#publishBtn")
+    pq.wait_for_selector("#publishPanel:not([hidden])")
+    hosts = sorted({urlparse(u).hostname for u, _ in sent})
+    check(set(hosts) <= {"127.0.0.1", "science.nasa.gov", "api.grants.gov", "api.github.com", "fonts.googleapis.com", "fonts.gstatic.com"}, f"the page contacts only the site, NASA, Grants.gov, GitHub's API and Google Fonts ({', '.join(hosts)})")
+    check(not any(MARK in u or MARK in d for u, d in sent), "an unpublished change never leaves the browser")
+    pq.click("#copyBoardBtn")
+    pq.wait_for_function("document.querySelector('#copyMsg').textContent.length > 0")
+    check(MARK in pq.evaluate("navigator.clipboard.readText()"), "it goes out only in the board text you copy to publish")
+    lx.close()
 
     browser.close()
 
